@@ -1,0 +1,22 @@
+# Build artifacts
+/target/
+
+# Local environment
+.env
+.env.*
+!.env.example
+
+# IDE/editor
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+
+# SQLx (offline data) and local DB files
+.sqlx/
+/data/
+
+# Rust backup files
+**/*.rs.bk
+
