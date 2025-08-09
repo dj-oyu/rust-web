@@ -223,6 +223,81 @@ async fn delete_existing_returns_204_and_subsequent_get_is_404() {
     ).await.unwrap();
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
 }
+
+// --- Protocol-level tests for POST /monitors ---
+
+#[tokio::test]
+async fn post_without_content_type_is_415() {
+    let router = test_app().await;
+    let payload = b"{\"name\":\"n\",\"url\":\"https://e.com\",\"interval_sec\":60}";
+    let req = Request::builder()
+        .method("POST")
+        .uri("/monitors")
+        // intentionally no content-type
+        .body(Body::from(payload.to_vec()))
+        .unwrap();
+    let res = router.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+}
+
+#[tokio::test]
+async fn post_malformed_json_is_400() {
+    let router = test_app().await;
+    let req = Request::builder()
+        .method("POST")
+        .uri("/monitors")
+        .header("content-type", "application/json")
+        .body(Body::from(b"{\"name\":\"x\",\"url\":\"https://e.com\",\"interval_sec\":60".to_vec())) // missing closing }
+        .unwrap();
+    let res = router.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn post_interval_type_mismatch_is_422() {
+    let router = test_app().await;
+    let payload = serde_json::json!({
+        "name": "n",
+        "url": "https://example.com",
+        "interval_sec": "60"
+    });
+    let req = Request::builder()
+        .method("POST")
+        .uri("/monitors")
+        .header("content-type", "application/json")
+        .body(Body::from(serde_json::to_vec(&payload).unwrap()))
+        .unwrap();
+    let res = router.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn get_monitors_returns_created_item() {
+    let router = test_app().await;
+    // Create one
+    let payload = serde_json::json!({
+        "name": "listed",
+        "url": "https://example.com",
+        "interval_sec": 60
+    });
+    let res = router.clone().oneshot(
+        Request::builder().method("POST").uri("/monitors").header("content-type","application/json").body(Body::from(serde_json::to_vec(&payload).unwrap())).unwrap()
+    ).await.unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let id: i64 = res.headers().get("location").unwrap().to_str().unwrap().rsplit('/').next().unwrap().parse().unwrap();
+
+    // List
+    let res = router.clone().oneshot(
+        Request::builder().method("GET").uri("/monitors").body(Body::empty()).unwrap()
+    ).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let bytes = body::to_bytes(res.into_body(), 1024 * 1024).await.unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert!(v.is_array());
+    assert_eq!(v.as_array().unwrap().len(), 1);
+    assert_eq!(v[0]["id"], id);
+    assert_eq!(v[0]["name"], "listed");
+}
 // --- Boundary tests for POST /monitors ---
 
 #[tokio::test]
