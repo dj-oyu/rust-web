@@ -36,6 +36,9 @@ impl Handle {
     pub fn stop(&self) {
         let _ = self.stop_tx.send(true);
     }
+    pub fn clone_stop_tx(&self) -> watch::Sender<bool> {
+        self.stop_tx.clone()
+    }
     pub fn abort(self) {
         self.join.abort();
     }

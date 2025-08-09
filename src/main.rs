@@ -1,7 +1,9 @@
 use rust_web::db::{init_pool, run_migrations};
 use rust_web::routes::{self, app};
 use rust_web::events::CheckEvent;
+use rust_web::worker::{self, WorkerConfig};
 use tokio::sync::broadcast;
+use std::time::Duration;
 use std::net::SocketAddr;
 use tokio::signal;
 use tracing::{error, info};
@@ -22,6 +24,12 @@ async fn main() -> anyhow::Result<()> {
 
     let (tx, _rx) = broadcast::channel::<CheckEvent>(256);
     let state = routes::AppState { db: pool.clone(), tx: tx.clone() };
+
+    // Start background worker with a simple config
+    let worker_cfg = WorkerConfig::simple(Duration::from_secs(1));
+    let worker_handle = worker::start_with_config(state.clone(), worker_cfg);
+    let stop_tx = worker_handle.clone_stop_tx();
+
     let app = app(state);
 
     // Bind and serve with graceful shutdown
@@ -30,8 +38,14 @@ async fn main() -> anyhow::Result<()> {
     info!(%addr, "server listening");
 
     axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
+        .with_graceful_shutdown(async move {
+            shutdown_signal().await;
+            let _ = stop_tx.send(true);
+        })
         .await?;
+
+    // Ensure worker finishes before exiting
+    worker_handle.join().await;
 
     Ok(())
 }
