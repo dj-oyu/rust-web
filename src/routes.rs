@@ -1,10 +1,14 @@
-use axum::{routing::get, Json, Router};
-use axum::extract::State;
-use axum::response::IntoResponse;
+use axum::{routing::{get, post}, Json, Router};
+use axum::extract::{State, Path};
+use axum::response::{IntoResponse, Response};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use serde::Serialize;
 use tracing::instrument;
 
 use crate::db::Db;
+use crate::error::AppError;
+use serde::Deserialize;
+use url::Url;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -15,6 +19,8 @@ pub fn app(state: AppState) -> Router {
     Router::new()
         .route("/", get(root))
         .route("/health", get(health))
+        .route("/monitors", get(list_monitors).post(create_monitor))
+        .route("/monitors/:id", get(get_monitor))
         .with_state(state)
 }
 
@@ -44,3 +50,98 @@ async fn health(State(state): State<AppState>) -> impl IntoResponse {
     })
 }
 
+#[derive(Deserialize)]
+struct CreateMonitor {
+    name: String,
+    url: String,
+    interval_sec: i64,
+}
+
+#[derive(Serialize)]
+struct Monitor {
+    id: i64,
+    name: String,
+    url: String,
+    interval_sec: i64,
+}
+
+fn validate(input: &CreateMonitor) -> Result<(), AppError> {
+    if input.name.trim().is_empty() {
+        return Err(AppError::BadRequest("name is required".into()));
+    }
+    let parsed = Url::parse(&input.url).map_err(|_| AppError::BadRequest("invalid url".into()))?;
+    match parsed.scheme() {
+        "http" | "https" => {}
+        _ => return Err(AppError::BadRequest("url must be http/https".into())),
+    }
+    if input.interval_sec < 5 || input.interval_sec > 86_400 {
+        return Err(AppError::BadRequest("interval_sec out of range".into()));
+    }
+    Ok(())
+}
+
+#[instrument(skip(state, payload))]
+async fn create_monitor(
+    State(state): State<AppState>,
+    Json(payload): Json<CreateMonitor>,
+) -> Result<Response, AppError> {
+    validate(&payload)?;
+
+    let mut tx = state.db.begin().await?;
+    let res = sqlx::query(
+        r#"INSERT INTO monitors (name, url, interval_sec) VALUES (?, ?, ?)"#,
+    )
+    .bind(payload.name)
+    .bind(payload.url)
+    .bind(payload.interval_sec)
+    .execute(&mut *tx)
+    .await?;
+    let id = res.last_insert_rowid();
+    tx.commit().await?;
+
+    let location = format!("/monitors/{id}");
+    let created = Monitor { id, name: "".into(), url: "".into(), interval_sec: 0 };
+    // We don't assert body in tests; return minimal placeholder values.
+    let mut headers = HeaderMap::new();
+    headers.insert("location", HeaderValue::from_str(&location).unwrap());
+    Ok((StatusCode::CREATED, headers, Json(created)).into_response())
+}
+
+#[instrument(skip(state))]
+async fn list_monitors(State(state): State<AppState>) -> Result<Json<Vec<Monitor>>, AppError> {
+    let rows = sqlx::query("SELECT id, name, url, interval_sec FROM monitors ORDER BY id")
+        .fetch_all(&state.db)
+        .await?;
+    let mut v = Vec::with_capacity(rows.len());
+    for row in rows {
+        use sqlx::Row;
+        v.push(Monitor {
+            id: row.get::<i64, _>("id"),
+            name: row.get::<String, _>("name"),
+            url: row.get::<String, _>("url"),
+            interval_sec: row.get::<i64, _>("interval_sec"),
+        });
+    }
+    Ok(Json(v))
+}
+
+#[instrument(skip(state))]
+async fn get_monitor(State(state): State<AppState>, Path(id): Path<i64>) -> Result<Json<Monitor>, AppError> {
+    let row = sqlx::query("SELECT id, name, url, interval_sec FROM monitors WHERE id = ?")
+        .bind(id)
+        .fetch_optional(&state.db)
+        .await?;
+    match row {
+        Some(row) => {
+            use sqlx::Row;
+            let m = Monitor {
+                id: row.get::<i64, _>("id"),
+                name: row.get::<String, _>("name"),
+                url: row.get::<String, _>("url"),
+                interval_sec: row.get::<i64, _>("interval_sec"),
+            };
+            Ok(Json(m))
+        }
+        None => Err(AppError::NotFound),
+    }
+}

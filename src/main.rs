@@ -1,8 +1,5 @@
-mod db;
-mod routes;
-
-use crate::db::{init_pool, run_migrations};
-use crate::routes::app;
+use rust_web::db::{init_pool, run_migrations};
+use rust_web::routes::{self, app};
 use std::net::SocketAddr;
 use tokio::signal;
 use tracing::{error, info};
@@ -66,4 +63,3 @@ async fn shutdown_signal() {
     }
     info!("signal received, starting graceful shutdown");
 }
-

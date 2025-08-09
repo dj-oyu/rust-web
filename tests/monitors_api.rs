@@ -1,0 +1,197 @@
+use axum::{body, body::Body, http::{Request, StatusCode}};
+use tower::util::ServiceExt; // for `oneshot`
+
+use rust_web::routes::{app, AppState};
+use rust_web::db::init_pool;
+
+async fn test_app() -> axum::Router {
+    // In-memory SQLite with shared cache for pooled connections
+    let db_url = "sqlite::memory:?cache=shared";
+    let pool = init_pool(db_url).await.expect("db pool");
+    // Run migrations
+    sqlx::migrate!("./migrations").run(&pool).await.expect("migrations");
+
+    let state = AppState { db: pool };
+    app(state)
+}
+
+#[tokio::test]
+async fn create_monitor_returns_201_and_location() {
+    let router = test_app().await;
+
+    let payload = serde_json::json!({
+        "name": "Example",
+        "url": "https://example.com",
+        "interval_sec": 60
+    });
+
+    let request = Request::builder()
+        .method("POST")
+        .uri("/monitors")
+        .header("content-type", "application/json")
+        .body(Body::from(serde_json::to_vec(&payload).unwrap()))
+        .unwrap();
+
+    let response = router.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::CREATED);
+
+    let loc = response.headers().get("location").and_then(|v| v.to_str().ok()).unwrap_or("");
+    assert!(loc.starts_with("/monitors/"));
+}
+
+#[tokio::test]
+async fn create_monitor_validates_input() {
+    let router = test_app().await;
+
+    // Invalid URL
+    let bad = serde_json::json!({
+        "name": "bad",
+        "url": "notaurl",
+        "interval_sec": 1
+    });
+    let req = Request::builder()
+        .method("POST")
+        .uri("/monitors")
+        .header("content-type", "application/json")
+        .body(Body::from(serde_json::to_vec(&bad).unwrap()))
+        .unwrap();
+    let res = router.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn get_monitors_empty_returns_empty_array() {
+    let router = test_app().await;
+    let req = Request::builder()
+        .method("GET")
+        .uri("/monitors")
+        .body(Body::empty())
+        .unwrap();
+    let res = router.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let bytes = body::to_bytes(res.into_body(), 1024 * 1024).await.unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v, serde_json::json!([]));
+}
+
+#[tokio::test]
+async fn get_monitor_by_id_not_found() {
+    let router = test_app().await;
+    let req = Request::builder()
+        .method("GET")
+        .uri("/monitors/99999")
+        .body(Body::empty())
+        .unwrap();
+    let res = router.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+}
+
+// --- Boundary tests for POST /monitors ---
+
+#[tokio::test]
+async fn post_interval_below_min_is_400() {
+    let router = test_app().await;
+    let payload = serde_json::json!({
+        "name": "n",
+        "url": "https://example.com",
+        "interval_sec": 4
+    });
+    let req = Request::builder()
+        .method("POST")
+        .uri("/monitors")
+        .header("content-type", "application/json")
+        .body(Body::from(serde_json::to_vec(&payload).unwrap()))
+        .unwrap();
+    let res = router.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn post_interval_min_is_accepted() {
+    let router = test_app().await;
+    let payload = serde_json::json!({
+        "name": "n",
+        "url": "https://example.com",
+        "interval_sec": 5
+    });
+    let req = Request::builder()
+        .method("POST")
+        .uri("/monitors")
+        .header("content-type", "application/json")
+        .body(Body::from(serde_json::to_vec(&payload).unwrap()))
+        .unwrap();
+    let res = router.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+}
+
+#[tokio::test]
+async fn post_interval_max_is_accepted() {
+    let router = test_app().await;
+    let payload = serde_json::json!({
+        "name": "n",
+        "url": "https://example.com",
+        "interval_sec": 86400
+    });
+    let req = Request::builder()
+        .method("POST")
+        .uri("/monitors")
+        .header("content-type", "application/json")
+        .body(Body::from(serde_json::to_vec(&payload).unwrap()))
+        .unwrap();
+    let res = router.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+}
+
+#[tokio::test]
+async fn post_interval_above_max_is_400() {
+    let router = test_app().await;
+    let payload = serde_json::json!({
+        "name": "n",
+        "url": "https://example.com",
+        "interval_sec": 86401
+    });
+    let req = Request::builder()
+        .method("POST")
+        .uri("/monitors")
+        .header("content-type", "application/json")
+        .body(Body::from(serde_json::to_vec(&payload).unwrap()))
+        .unwrap();
+    let res = router.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn post_empty_name_is_400() {
+    let router = test_app().await;
+    let payload = serde_json::json!({
+        "name": "   ",
+        "url": "https://example.com",
+        "interval_sec": 60
+    });
+    let req = Request::builder()
+        .method("POST")
+        .uri("/monitors")
+        .header("content-type", "application/json")
+        .body(Body::from(serde_json::to_vec(&payload).unwrap()))
+        .unwrap();
+    let res = router.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn post_non_http_scheme_is_400() {
+    let router = test_app().await;
+    let payload = serde_json::json!({
+        "name": "ok",
+        "url": "ftp://example.com",
+        "interval_sec": 60
+    });
+    let req = Request::builder()
+        .method("POST")
+        .uri("/monitors")
+        .header("content-type", "application/json")
+        .body(Body::from(serde_json::to_vec(&payload).unwrap()))
+        .unwrap();
+    let res = router.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+}
