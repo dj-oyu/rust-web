@@ -183,6 +183,46 @@ async fn put_validates_input() {
     ).await.unwrap();
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn delete_nonexistent_returns_404() {
+    let router = test_app().await;
+    let req = Request::builder()
+        .method("DELETE")
+        .uri("/monitors/99999")
+        .body(Body::empty())
+        .unwrap();
+    let res = router.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn delete_existing_returns_204_and_subsequent_get_is_404() {
+    let router = test_app().await;
+    // create
+    let payload = serde_json::json!({
+        "name": "del",
+        "url": "https://example.com",
+        "interval_sec": 60
+    });
+    let res = router.clone().oneshot(
+        Request::builder().method("POST").uri("/monitors").header("content-type","application/json").body(Body::from(serde_json::to_vec(&payload).unwrap())).unwrap()
+    ).await.unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let id: i64 = res.headers().get("location").unwrap().to_str().unwrap().rsplit('/').next().unwrap().parse().unwrap();
+
+    // delete
+    let res = router.clone().oneshot(
+        Request::builder().method("DELETE").uri(format!("/monitors/{id}")).body(Body::empty()).unwrap()
+    ).await.unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+
+    // verify
+    let res = router.clone().oneshot(
+        Request::builder().method("GET").uri(format!("/monitors/{id}")).body(Body::empty()).unwrap()
+    ).await.unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+}
 // --- Boundary tests for POST /monitors ---
 
 #[tokio::test]

@@ -1,4 +1,4 @@
-use axum::{routing::{get, post, put}, Json, Router};
+use axum::{routing::{get, post, put, delete}, Json, Router};
 use axum::extract::{State, Path};
 use axum::response::{IntoResponse, Response};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
@@ -20,7 +20,7 @@ pub fn app(state: AppState) -> Router {
         .route("/", get(root))
         .route("/health", get(health))
         .route("/monitors", get(list_monitors).post(create_monitor))
-        .route("/monitors/:id", get(get_monitor).put(update_monitor))
+        .route("/monitors/:id", get(get_monitor).put(update_monitor).delete(delete_monitor))
         .with_state(state)
 }
 
@@ -144,6 +144,18 @@ async fn get_monitor(State(state): State<AppState>, Path(id): Path<i64>) -> Resu
         }
         None => Err(AppError::NotFound),
     }
+}
+
+#[instrument(skip(state))]
+async fn delete_monitor(State(state): State<AppState>, Path(id): Path<i64>) -> Result<StatusCode, AppError> {
+    let res = sqlx::query("DELETE FROM monitors WHERE id = ?")
+        .bind(id)
+        .execute(&state.db)
+        .await?;
+    if res.rows_affected() == 0 {
+        return Err(AppError::NotFound);
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[instrument(skip(state, payload))]
