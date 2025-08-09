@@ -4,7 +4,7 @@ use uuid::Uuid;
 use rust_web::db::init_pool;
 use rust_web::events::CheckEvent;
 use rust_web::routes::AppState;
-use rust_web::worker;
+use rust_web::worker::{self, WorkerConfig};
 use tokio::sync::broadcast;
 
 #[tokio::test]
@@ -22,8 +22,9 @@ async fn worker_inserts_check_and_emits_event() {
         .await
         .unwrap();
 
-    // Start worker with short tick
-    let handle = worker::start(state.clone(), Duration::from_millis(50));
+    // Start worker with short tick and small HTTP timeout for fast failure
+    let cfg = WorkerConfig { tick: Duration::from_millis(20), concurrency_limit: 2, per_check_delay: None, http_timeout: Duration::from_millis(100), http_client: None };
+    let handle = worker::start_with_config(state.clone(), cfg);
 
     // Expect an event within a reasonable timeout
     let evt = tokio::time::timeout(Duration::from_secs(5), rx.recv())

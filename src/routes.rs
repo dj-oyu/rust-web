@@ -211,10 +211,7 @@ async fn events_sse(State(state): State<AppState>) -> Sse<impl tokio_stream::Str
     let stream = BroadcastStream::new(rx)
         .map(|res| res.ok())
         .filter_map(|o| o)
-        .map(|evt| {
-            let data = serde_json::to_string(&evt).unwrap_or_else(|_| "{}".to_string());
-            Ok(Event::default().json_data(data).unwrap())
-        });
+        .map(|evt| Ok(Event::default().json_data(&evt).unwrap()));
     Sse::new(stream).keep_alive(KeepAlive::default())
 }
 
@@ -224,10 +221,7 @@ async fn events_sse_once(State(state): State<AppState>) -> Sse<impl tokio_stream
     let stream = BroadcastStream::new(rx)
         .map(|res| res.ok())
         .filter_map(|o| o)
-        .map(|evt| {
-            let data = serde_json::to_string(&evt).unwrap_or_else(|_| "{}".to_string());
-            Ok(Event::default().json_data(data).unwrap())
-        })
+        .map(|evt| Ok(Event::default().json_data(&evt).unwrap()))
         .take(1);
     Sse::new(stream).keep_alive(KeepAlive::default())
 }
