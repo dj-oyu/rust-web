@@ -1,6 +1,6 @@
 use axum::{routing::{get, post, put, delete}, Json, Router};
 use axum::extract::{State, Path};
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse, Response, sse::{Sse, Event, KeepAlive}};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use serde::Serialize;
 use tracing::instrument;
@@ -9,10 +9,14 @@ use crate::db::Db;
 use crate::error::AppError;
 use serde::Deserialize;
 use url::Url;
+use tokio::sync::broadcast;
+use tokio_stream::{wrappers::BroadcastStream, StreamExt};
+use crate::events::CheckEvent;
 
 #[derive(Clone)]
 pub struct AppState {
     pub db: Db,
+    pub tx: broadcast::Sender<CheckEvent>,
 }
 
 pub fn app(state: AppState) -> Router {
@@ -21,6 +25,9 @@ pub fn app(state: AppState) -> Router {
         .route("/health", get(health))
         .route("/monitors", get(list_monitors).post(create_monitor))
         .route("/monitors/:id", get(get_monitor).put(update_monitor).delete(delete_monitor))
+        .route("/events", get(events_sse))
+        // test-only: one-shot SSE to make integration tests finite
+        .route("/events/test-once", get(events_sse_once))
         .with_state(state)
 }
 
@@ -196,4 +203,31 @@ async fn update_monitor(
         interval_sec: row.get::<i64, _>("interval_sec"),
     };
     Ok(Json(m))
+}
+
+#[instrument(skip(state))]
+async fn events_sse(State(state): State<AppState>) -> Sse<impl tokio_stream::Stream<Item = Result<Event, axum::Error>>> {
+    let rx = state.tx.subscribe();
+    let stream = BroadcastStream::new(rx)
+        .map(|res| res.ok())
+        .filter_map(|o| o)
+        .map(|evt| {
+            let data = serde_json::to_string(&evt).unwrap_or_else(|_| "{}".to_string());
+            Ok(Event::default().json_data(data).unwrap())
+        });
+    Sse::new(stream).keep_alive(KeepAlive::default())
+}
+
+#[instrument(skip(state))]
+async fn events_sse_once(State(state): State<AppState>) -> Sse<impl tokio_stream::Stream<Item = Result<Event, axum::Error>>> {
+    let rx = state.tx.subscribe();
+    let stream = BroadcastStream::new(rx)
+        .map(|res| res.ok())
+        .filter_map(|o| o)
+        .map(|evt| {
+            let data = serde_json::to_string(&evt).unwrap_or_else(|_| "{}".to_string());
+            Ok(Event::default().json_data(data).unwrap())
+        })
+        .take(1);
+    Sse::new(stream).keep_alive(KeepAlive::default())
 }

@@ -1,5 +1,7 @@
 use rust_web::db::{init_pool, run_migrations};
 use rust_web::routes::{self, app};
+use rust_web::events::CheckEvent;
+use tokio::sync::broadcast;
 use std::net::SocketAddr;
 use tokio::signal;
 use tracing::{error, info};
@@ -18,7 +20,8 @@ async fn main() -> anyhow::Result<()> {
         return Err(e);
     }
 
-    let state = routes::AppState { db: pool.clone() };
+    let (tx, _rx) = broadcast::channel::<CheckEvent>(256);
+    let state = routes::AppState { db: pool.clone(), tx: tx.clone() };
     let app = app(state);
 
     // Bind and serve with graceful shutdown

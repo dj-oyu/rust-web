@@ -3,21 +3,24 @@ use tower::util::ServiceExt; // for `oneshot`
 
 use rust_web::routes::{app, AppState};
 use rust_web::db::init_pool;
+use rust_web::events::CheckEvent;
+use tokio::sync::broadcast;
 
-async fn test_app() -> axum::Router {
+async fn test_app() -> (axum::Router, broadcast::Sender<CheckEvent>) {
     // In-memory SQLite with shared cache for pooled connections
     let db_url = "sqlite::memory:?cache=shared";
     let pool = init_pool(db_url).await.expect("db pool");
     // Run migrations
     sqlx::migrate!("./migrations").run(&pool).await.expect("migrations");
 
-    let state = AppState { db: pool };
-    app(state)
+    let (tx, _rx) = broadcast::channel::<CheckEvent>(64);
+    let state = AppState { db: pool, tx: tx.clone() };
+    (app(state), tx)
 }
 
 #[tokio::test]
 async fn create_monitor_returns_201_and_location() {
-    let router = test_app().await;
+    let (router, _tx) = test_app().await;
 
     let payload = serde_json::json!({
         "name": "Example",
@@ -41,7 +44,7 @@ async fn create_monitor_returns_201_and_location() {
 
 #[tokio::test]
 async fn create_monitor_validates_input() {
-    let router = test_app().await;
+    let (router, _tx) = test_app().await;
 
     // Invalid URL
     let bad = serde_json::json!({
@@ -61,7 +64,7 @@ async fn create_monitor_validates_input() {
 
 #[tokio::test]
 async fn get_monitors_empty_returns_empty_array() {
-    let router = test_app().await;
+    let (router, _tx) = test_app().await;
     let req = Request::builder()
         .method("GET")
         .uri("/monitors")
@@ -76,7 +79,7 @@ async fn get_monitors_empty_returns_empty_array() {
 
 #[tokio::test]
 async fn get_monitor_by_id_not_found() {
-    let router = test_app().await;
+    let (router, _tx) = test_app().await;
     let req = Request::builder()
         .method("GET")
         .uri("/monitors/99999")
@@ -88,7 +91,7 @@ async fn get_monitor_by_id_not_found() {
 
 #[tokio::test]
 async fn put_nonexistent_returns_404() {
-    let router = test_app().await;
+    let (router, _tx) = test_app().await;
     let payload = serde_json::json!({
         "name": "updated",
         "url": "https://example.org",
@@ -106,7 +109,7 @@ async fn put_nonexistent_returns_404() {
 
 #[tokio::test]
 async fn put_updates_fields_and_persists() {
-    let router = test_app().await;
+    let (router, _tx) = test_app().await;
 
     // First create one
     let create = serde_json::json!({
@@ -159,7 +162,7 @@ async fn put_updates_fields_and_persists() {
 
 #[tokio::test]
 async fn put_validates_input() {
-    let router = test_app().await;
+    let (router, _tx) = test_app().await;
     // create first
     let create = serde_json::json!({
         "name": "n",
@@ -186,7 +189,7 @@ async fn put_validates_input() {
 
 #[tokio::test]
 async fn delete_nonexistent_returns_404() {
-    let router = test_app().await;
+    let (router, _tx) = test_app().await;
     let req = Request::builder()
         .method("DELETE")
         .uri("/monitors/99999")
@@ -198,7 +201,7 @@ async fn delete_nonexistent_returns_404() {
 
 #[tokio::test]
 async fn delete_existing_returns_204_and_subsequent_get_is_404() {
-    let router = test_app().await;
+    let (router, _tx) = test_app().await;
     // create
     let payload = serde_json::json!({
         "name": "del",
@@ -228,7 +231,7 @@ async fn delete_existing_returns_204_and_subsequent_get_is_404() {
 
 #[tokio::test]
 async fn post_without_content_type_is_415() {
-    let router = test_app().await;
+    let (router, _tx) = test_app().await;
     let payload = b"{\"name\":\"n\",\"url\":\"https://e.com\",\"interval_sec\":60}";
     let req = Request::builder()
         .method("POST")
@@ -242,7 +245,7 @@ async fn post_without_content_type_is_415() {
 
 #[tokio::test]
 async fn post_malformed_json_is_400() {
-    let router = test_app().await;
+    let (router, _tx) = test_app().await;
     let req = Request::builder()
         .method("POST")
         .uri("/monitors")
@@ -255,7 +258,7 @@ async fn post_malformed_json_is_400() {
 
 #[tokio::test]
 async fn post_interval_type_mismatch_is_422() {
-    let router = test_app().await;
+    let (router, _tx) = test_app().await;
     let payload = serde_json::json!({
         "name": "n",
         "url": "https://example.com",
@@ -273,7 +276,7 @@ async fn post_interval_type_mismatch_is_422() {
 
 #[tokio::test]
 async fn get_monitors_returns_created_item() {
-    let router = test_app().await;
+    let (router, _tx) = test_app().await;
     // Create one
     let payload = serde_json::json!({
         "name": "listed",
@@ -302,7 +305,39 @@ async fn get_monitors_returns_created_item() {
 
 #[tokio::test]
 async fn post_interval_below_min_is_400() {
-    let router = test_app().await;
+    let (router, _tx) = test_app().await;
+
+#[tokio::test]
+async fn sse_headers_are_correct() {
+    let (router, _tx) = test_app().await;
+    let req = Request::builder()
+        .method("GET")
+        .uri("/events")
+        .body(Body::empty())
+        .unwrap();
+    let res = router.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let ctype = res.headers().get("content-type").unwrap().to_str().unwrap();
+    assert!(ctype.starts_with("text/event-stream"));
+}
+
+#[tokio::test]
+async fn sse_receives_single_event_on_test_once() {
+    let (router, tx) = test_app().await;
+    // Start request
+    let fut = router.clone().oneshot(
+        Request::builder().method("GET").uri("/events/test-once").body(Body::empty()).unwrap()
+    );
+
+    // Send an event
+    tx.send(CheckEvent { monitor_id: 1, ok: true, latency_ms: Some(12), status_code: Some(200), error: None }).unwrap();
+
+    let res = fut.await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let bytes = body::to_bytes(res.into_body(), 1024 * 1024).await.unwrap();
+    let s = String::from_utf8_lossy(&bytes);
+    assert!(s.contains("data:"));
+}
     let payload = serde_json::json!({
         "name": "n",
         "url": "https://example.com",
@@ -320,7 +355,7 @@ async fn post_interval_below_min_is_400() {
 
 #[tokio::test]
 async fn post_interval_min_is_accepted() {
-    let router = test_app().await;
+    let (router, _tx) = test_app().await;
     let payload = serde_json::json!({
         "name": "n",
         "url": "https://example.com",
@@ -338,7 +373,7 @@ async fn post_interval_min_is_accepted() {
 
 #[tokio::test]
 async fn post_interval_max_is_accepted() {
-    let router = test_app().await;
+    let (router, _tx) = test_app().await;
     let payload = serde_json::json!({
         "name": "n",
         "url": "https://example.com",
@@ -356,7 +391,7 @@ async fn post_interval_max_is_accepted() {
 
 #[tokio::test]
 async fn post_interval_above_max_is_400() {
-    let router = test_app().await;
+    let (router, _tx) = test_app().await;
     let payload = serde_json::json!({
         "name": "n",
         "url": "https://example.com",
@@ -374,7 +409,7 @@ async fn post_interval_above_max_is_400() {
 
 #[tokio::test]
 async fn post_empty_name_is_400() {
-    let router = test_app().await;
+    let (router, _tx) = test_app().await;
     let payload = serde_json::json!({
         "name": "   ",
         "url": "https://example.com",
@@ -392,7 +427,7 @@ async fn post_empty_name_is_400() {
 
 #[tokio::test]
 async fn post_non_http_scheme_is_400() {
-    let router = test_app().await;
+    let (router, _tx) = test_app().await;
     let payload = serde_json::json!({
         "name": "ok",
         "url": "ftp://example.com",
