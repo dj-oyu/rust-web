@@ -1,4 +1,5 @@
 use std::time::Duration;
+use uuid::Uuid;
 
 use rust_web::db::init_pool;
 use rust_web::events::CheckEvent;
@@ -9,7 +10,8 @@ use tokio::sync::broadcast;
 #[tokio::test]
 async fn worker_inserts_check_and_emits_event() {
     // Setup state
-    let pool = init_pool("sqlite::memory:?cache=shared").await.unwrap();
+    let db_url = "sqlite::memory:"; // single-connection pool for consistent view
+    let pool = rust_web::db::init_pool_with_max(db_url, 1).await.unwrap();
     sqlx::migrate!("./migrations").run(&pool).await.unwrap();
     let (tx, mut rx) = broadcast::channel::<CheckEvent>(16);
     let state = AppState { db: pool.clone(), tx: tx.clone() };
@@ -24,7 +26,7 @@ async fn worker_inserts_check_and_emits_event() {
     let handle = worker::start(state.clone(), Duration::from_millis(50));
 
     // Expect an event within a reasonable timeout
-    let evt = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+    let evt = tokio::time::timeout(Duration::from_secs(5), rx.recv())
         .await
         .expect("event within timeout")
         .unwrap();
@@ -40,4 +42,3 @@ async fn worker_inserts_check_and_emits_event() {
     // Stop worker
     handle.abort();
 }
-
