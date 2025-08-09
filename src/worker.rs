@@ -109,7 +109,7 @@ async fn tick_once(state: &AppState, cfg: &WorkerConfig) -> anyhow::Result<()> {
             let started = Instant::now();
             if let Some(d) = delay { tokio::time::sleep(d).await; }
             // Perform real HTTP GET with timeout
-            let mut ok = false;
+            let ok: bool;
             let mut status_code: Option<i32> = None;
             let mut error: Option<String> = None;
             let resp = tokio::time::timeout(http_timeout, client.get(&url).send()).await;

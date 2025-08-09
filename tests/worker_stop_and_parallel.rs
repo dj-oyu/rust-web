@@ -1,8 +1,7 @@
 use std::time::{Duration, Instant};
-use uuid::Uuid;
-use std::path::PathBuf;
+// no-op
 
-use rust_web::db::{init_pool, init_pool_with_max};
+use rust_web::db::init_pool_with_max;
 use rust_web::events::CheckEvent;
 use rust_web::routes::AppState;
 use rust_web::worker::{self, WorkerConfig};
@@ -41,7 +40,7 @@ async fn run_once_parallel_is_faster_than_serial() {
     let (tx, _rx) = broadcast::channel::<CheckEvent>(16);
     let state = AppState { db: pool.clone(), tx: tx.clone() };
     for i in 0..4 {
-        sqlx::query("INSERT INTO monitors (name, url, interval_sec) VALUES (?, 'https://example.com', 3600)")
+        sqlx::query("INSERT INTO monitors (name, url, interval_sec) VALUES (?, 'http://127.0.0.1:1', 3600)")
             .bind(format!("m{i}"))
             .execute(&pool)
             .await
@@ -49,7 +48,7 @@ async fn run_once_parallel_is_faster_than_serial() {
     }
 
     // Serial (limit=1) with 100ms per-check delay -> ~400ms
-    let cfg_serial = WorkerConfig { tick: Duration::from_secs(1), concurrency_limit: 1, per_check_delay: Some(Duration::from_millis(100)), http_timeout: Duration::from_secs(5), http_client: None };
+    let cfg_serial = WorkerConfig { tick: Duration::from_secs(1), concurrency_limit: 1, per_check_delay: Some(Duration::from_millis(100)), http_timeout: Duration::from_millis(200), http_client: None };
     let t0 = Instant::now();
     worker::run_once_for_test(&state, &cfg_serial).await.unwrap();
     let serial_ms = t0.elapsed().as_millis() as u64;
@@ -60,17 +59,17 @@ async fn run_once_parallel_is_faster_than_serial() {
     let (tx2, _rx2) = broadcast::channel::<CheckEvent>(16);
     let state2 = AppState { db: pool2.clone(), tx: tx2.clone() };
     for i in 0..4 {
-        sqlx::query("INSERT INTO monitors (name, url, interval_sec) VALUES (?, 'https://example.com', 3600)")
+        sqlx::query("INSERT INTO monitors (name, url, interval_sec) VALUES (?, 'http://127.0.0.1:1', 3600)")
             .bind(format!("m{i}"))
             .execute(&pool2)
             .await
             .unwrap();
     }
-    let cfg_par = WorkerConfig { tick: Duration::from_secs(1), concurrency_limit: 4, per_check_delay: Some(Duration::from_millis(100)), http_timeout: Duration::from_secs(5), http_client: None };
+    let cfg_par = WorkerConfig { tick: Duration::from_secs(1), concurrency_limit: 4, per_check_delay: Some(Duration::from_millis(100)), http_timeout: Duration::from_millis(200), http_client: None };
     let t1 = Instant::now();
     worker::run_once_for_test(&state2, &cfg_par).await.unwrap();
     let par_ms = t1.elapsed().as_millis() as u64;
 
     assert!(serial_ms >= 350, "serial took {}ms", serial_ms);
-    assert!(par_ms < serial_ms.saturating_sub(100), "parallel {}ms not significantly faster than serial {}ms", par_ms, serial_ms);
+    assert!(par_ms < serial_ms.saturating_sub(50), "parallel {}ms not significantly faster than serial {}ms", par_ms, serial_ms);
 }

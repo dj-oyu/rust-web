@@ -36,7 +36,7 @@ async fn worker_records_http_status_and_timeouts() {
     let (tx, mut rx) = broadcast::channel::<CheckEvent>(32);
     let state = AppState { db: pool.clone(), tx: tx.clone() };
 
-    // Insert three monitors: ok, err, slow (timeout at 100ms)
+    // Insert four monitors: ok, err, slow (timeout at 100ms), unreachable (conn error)
     sqlx::query("INSERT INTO monitors (name, url, interval_sec) VALUES (?, ?, 1)")
         .bind("ok")
         .bind(format!("{}/ok", base))
@@ -48,6 +48,10 @@ async fn worker_records_http_status_and_timeouts() {
     sqlx::query("INSERT INTO monitors (name, url, interval_sec) VALUES (?, ?, 1)")
         .bind("slow")
         .bind(format!("{}/slow", base))
+        .execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO monitors (name, url, interval_sec) VALUES (?, ?, 1)")
+        .bind("unreach")
+        .bind("http://127.0.0.1:1")
         .execute(&pool).await.unwrap();
 
     // Start worker with small tick and timeout
@@ -64,6 +68,7 @@ async fn worker_records_http_status_and_timeouts() {
     let mut got_ok = false;
     let mut got_err = false;
     let mut got_timeout = false;
+    let mut got_conn_err = false;
     let deadline = tokio::time::sleep(Duration::from_secs(3));
     tokio::pin!(deadline);
     loop {
@@ -74,7 +79,11 @@ async fn worker_records_http_status_and_timeouts() {
                 if evt.status_code == Some(200) && evt.ok { got_ok = true; }
                 if evt.status_code == Some(500) && !evt.ok { got_err = true; }
                 if evt.status_code.is_none() && !evt.ok {
-                    if let Some(e) = &evt.error { if e.to_lowercase().contains("timeout") { got_timeout = true; } }
+                    if let Some(e) = &evt.error {
+                        let e = e.to_lowercase();
+                        if e.contains("timeout") { got_timeout = true; }
+                        else { got_conn_err = true; }
+                    }
                 }
                 if got_ok && got_err && got_timeout { break; }
             }
@@ -84,6 +93,7 @@ async fn worker_records_http_status_and_timeouts() {
     assert!(got_ok, "missing ok event");
     assert!(got_err, "missing err event");
     assert!(got_timeout, "missing timeout event");
+    assert!(got_conn_err, "missing connection error event");
 
     // Verify DB rows reflect statuses
     let rows: Vec<(i64, i64, Option<i32>, i64)> = sqlx::query_as("SELECT COUNT(*), SUM(ok), MAX(status_code), COUNT(CASE WHEN latency_ms IS NOT NULL THEN 1 END) FROM checks")

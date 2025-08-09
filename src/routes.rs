@@ -1,4 +1,4 @@
-use axum::{routing::{get, post, put, delete}, Json, Router};
+use axum::{routing, Json, Router};
 use axum::extract::{State, Path};
 use axum::response::{IntoResponse, Response, sse::{Sse, Event, KeepAlive}};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
@@ -21,13 +21,13 @@ pub struct AppState {
 
 pub fn app(state: AppState) -> Router {
     Router::new()
-        .route("/", get(root))
-        .route("/health", get(health))
-        .route("/monitors", get(list_monitors).post(create_monitor))
-        .route("/monitors/:id", get(get_monitor).put(update_monitor).delete(delete_monitor))
-        .route("/events", get(events_sse))
+        .route("/", routing::get(root))
+        .route("/health", routing::get(health))
+        .route("/monitors", routing::get(list_monitors).post(create_monitor))
+        .route("/monitors/:id", routing::get(get_monitor).put(update_monitor).delete(delete_monitor))
+        .route("/events", routing::get(events_sse))
         // test-only: one-shot SSE to make integration tests finite
-        .route("/events/test-once", get(events_sse_once))
+        .route("/events/test-once", routing::get(events_sse_once))
         .with_state(state)
 }
 

@@ -1,7 +1,4 @@
 use std::time::Duration;
-use uuid::Uuid;
-
-use rust_web::db::init_pool;
 use rust_web::events::CheckEvent;
 use rust_web::routes::AppState;
 use rust_web::worker::{self, WorkerConfig};

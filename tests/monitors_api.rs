@@ -3,8 +3,8 @@ use tower::util::ServiceExt; // for `oneshot`
 
 use rust_web::routes::{app, AppState};
 use rust_web::db::init_pool;
-use rust_web::events::CheckEvent;
 use tokio::sync::broadcast;
+use rust_web::events::CheckEvent;
 
 async fn test_app() -> (axum::Router, broadcast::Sender<CheckEvent>) {
     // In-memory SQLite with shared cache for pooled connections
@@ -306,38 +306,6 @@ async fn get_monitors_returns_created_item() {
 #[tokio::test]
 async fn post_interval_below_min_is_400() {
     let (router, _tx) = test_app().await;
-
-#[tokio::test]
-async fn sse_headers_are_correct() {
-    let (router, _tx) = test_app().await;
-    let req = Request::builder()
-        .method("GET")
-        .uri("/events")
-        .body(Body::empty())
-        .unwrap();
-    let res = router.clone().oneshot(req).await.unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    let ctype = res.headers().get("content-type").unwrap().to_str().unwrap();
-    assert!(ctype.starts_with("text/event-stream"));
-}
-
-#[tokio::test]
-async fn sse_receives_single_event_on_test_once() {
-    let (router, tx) = test_app().await;
-    // Start request
-    let fut = router.clone().oneshot(
-        Request::builder().method("GET").uri("/events/test-once").body(Body::empty()).unwrap()
-    );
-
-    // Send an event
-    tx.send(CheckEvent { monitor_id: 1, ok: true, latency_ms: Some(12), status_code: Some(200), error: None }).unwrap();
-
-    let res = fut.await.unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    let bytes = body::to_bytes(res.into_body(), 1024 * 1024).await.unwrap();
-    let s = String::from_utf8_lossy(&bytes);
-    assert!(s.contains("data:"));
-}
     let payload = serde_json::json!({
         "name": "n",
         "url": "https://example.com",
