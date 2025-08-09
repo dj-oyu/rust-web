@@ -1,4 +1,4 @@
-use axum::{routing::{get, post}, Json, Router};
+use axum::{routing::{get, post, put}, Json, Router};
 use axum::extract::{State, Path};
 use axum::response::{IntoResponse, Response};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
@@ -20,7 +20,7 @@ pub fn app(state: AppState) -> Router {
         .route("/", get(root))
         .route("/health", get(health))
         .route("/monitors", get(list_monitors).post(create_monitor))
-        .route("/monitors/:id", get(get_monitor))
+        .route("/monitors/:id", get(get_monitor).put(update_monitor))
         .with_state(state)
 }
 
@@ -144,4 +144,44 @@ async fn get_monitor(State(state): State<AppState>, Path(id): Path<i64>) -> Resu
         }
         None => Err(AppError::NotFound),
     }
+}
+
+#[instrument(skip(state, payload))]
+async fn update_monitor(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Json(payload): Json<CreateMonitor>,
+) -> Result<Json<Monitor>, AppError> {
+    validate(&payload)?;
+
+    let mut tx = state.db.begin().await?;
+    let result = sqlx::query(
+        r#"UPDATE monitors SET name = ?, url = ?, interval_sec = ?, updated_at = strftime('%s','now') WHERE id = ?"#,
+    )
+    .bind(&payload.name)
+    .bind(&payload.url)
+    .bind(payload.interval_sec)
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
+
+    if result.rows_affected() == 0 {
+        tx.rollback().await.ok();
+        return Err(AppError::NotFound);
+    }
+
+    let row = sqlx::query("SELECT id, name, url, interval_sec FROM monitors WHERE id = ?")
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+    tx.commit().await?;
+
+    use sqlx::Row;
+    let m = Monitor {
+        id: row.get::<i64, _>("id"),
+        name: row.get::<String, _>("name"),
+        url: row.get::<String, _>("url"),
+        interval_sec: row.get::<i64, _>("interval_sec"),
+    };
+    Ok(Json(m))
 }

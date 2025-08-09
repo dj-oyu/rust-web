@@ -86,6 +86,103 @@ async fn get_monitor_by_id_not_found() {
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
 }
 
+#[tokio::test]
+async fn put_nonexistent_returns_404() {
+    let router = test_app().await;
+    let payload = serde_json::json!({
+        "name": "updated",
+        "url": "https://example.org",
+        "interval_sec": 30
+    });
+    let req = Request::builder()
+        .method("PUT")
+        .uri("/monitors/99999")
+        .header("content-type", "application/json")
+        .body(Body::from(serde_json::to_vec(&payload).unwrap()))
+        .unwrap();
+    let res = router.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn put_updates_fields_and_persists() {
+    let router = test_app().await;
+
+    // First create one
+    let create = serde_json::json!({
+        "name": "orig",
+        "url": "https://example.com",
+        "interval_sec": 60
+    });
+    let req = Request::builder()
+        .method("POST")
+        .uri("/monitors")
+        .header("content-type", "application/json")
+        .body(Body::from(serde_json::to_vec(&create).unwrap()))
+        .unwrap();
+    let res = router.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let id: i64 = {
+        let loc = res.headers().get("location").unwrap().to_str().unwrap();
+        loc.rsplit('/').next().unwrap().parse().unwrap()
+    };
+
+    // Update
+    let update = serde_json::json!({
+        "name": "new-name",
+        "url": "https://example.org/path",
+        "interval_sec": 15
+    });
+    let req = Request::builder()
+        .method("PUT")
+        .uri(format!("/monitors/{id}"))
+        .header("content-type", "application/json")
+        .body(Body::from(serde_json::to_vec(&update).unwrap()))
+        .unwrap();
+    let res = router.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    // Verify via GET
+    let req = Request::builder()
+        .method("GET")
+        .uri(format!("/monitors/{id}"))
+        .body(Body::empty())
+        .unwrap();
+    let res = router.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let bytes = body::to_bytes(res.into_body(), 1024 * 1024).await.unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["name"], "new-name");
+    assert_eq!(v["url"], "https://example.org/path");
+    assert_eq!(v["interval_sec"], 15);
+}
+
+#[tokio::test]
+async fn put_validates_input() {
+    let router = test_app().await;
+    // create first
+    let create = serde_json::json!({
+        "name": "n",
+        "url": "https://example.com",
+        "interval_sec": 60
+    });
+    let res = router.clone().oneshot(
+        Request::builder().method("POST").uri("/monitors").header("content-type","application/json").body(Body::from(serde_json::to_vec(&create).unwrap())).unwrap()
+    ).await.unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let id: i64 = res.headers().get("location").unwrap().to_str().unwrap().rsplit('/').next().unwrap().parse().unwrap();
+
+    // invalid url
+    let bad = serde_json::json!({
+        "name": "n",
+        "url": "notaurl",
+        "interval_sec": 60
+    });
+    let res = router.clone().oneshot(
+        Request::builder().method("PUT").uri(format!("/monitors/{id}")).header("content-type","application/json").body(Body::from(serde_json::to_vec(&bad).unwrap())).unwrap()
+    ).await.unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+}
 // --- Boundary tests for POST /monitors ---
 
 #[tokio::test]
