@@ -13,11 +13,14 @@ pub struct WorkerConfig {
     pub tick: Duration,
     pub concurrency_limit: usize,
     pub per_check_delay: Option<Duration>,
+    // HTTP
+    pub http_timeout: Duration,
+    pub http_client: Option<reqwest::Client>,
 }
 
 impl WorkerConfig {
     pub fn simple(tick: Duration) -> Self {
-        Self { tick, concurrency_limit: 4, per_check_delay: None }
+        Self { tick, concurrency_limit: 4, per_check_delay: None, http_timeout: Duration::from_secs(5), http_client: None }
     }
 }
 
@@ -96,14 +99,28 @@ async fn tick_once(state: &AppState, cfg: &WorkerConfig) -> anyhow::Result<()> {
         let state = state.clone();
         let sem = sem.clone();
         let delay = cfg.per_check_delay;
+        let http_timeout = cfg.http_timeout;
+        let client = cfg.http_client.clone().unwrap_or_else(|| reqwest::Client::builder().build().unwrap());
         tasks.push(async move {
             let _permit = sem.acquire().await.unwrap();
             let started = Instant::now();
             if let Some(d) = delay { tokio::time::sleep(d).await; }
-            let ok = true;
-            let status_code: Option<i32> = Some(200);
+            // Perform real HTTP GET with timeout
+            let mut ok = false;
+            let mut status_code: Option<i32> = None;
+            let mut error: Option<String> = None;
+            let resp = tokio::time::timeout(http_timeout, client.get(&url).send()).await;
+            match resp {
+                Err(_) => {
+                    ok = false; error = Some("timeout".to_string());
+                }
+                Ok(Err(e)) => { ok = false; error = Some(e.to_string()); }
+                Ok(Ok(r)) => {
+                    status_code = Some(r.status().as_u16() as i32);
+                    ok = r.status().is_success();
+                }
+            }
             let latency_ms = Some(started.elapsed().as_millis() as i64);
-            let error: Option<String> = None;
 
             if let Err(e) = sqlx::query(
                 "INSERT INTO checks (monitor_id, status_code, ok, latency_ms, error) VALUES (?, ?, ?, ?, ?)",

@@ -20,7 +20,7 @@ async fn worker_stops_gracefully_and_no_more_checks() {
         .await
         .unwrap();
 
-    let cfg = WorkerConfig { tick: Duration::from_millis(50), concurrency_limit: 2, per_check_delay: None };
+    let cfg = WorkerConfig { tick: Duration::from_millis(50), concurrency_limit: 2, per_check_delay: None, http_timeout: Duration::from_millis(200), http_client: None };
     let handle = worker::start_with_config(state.clone(), cfg);
 
     // Wait one event then stop
@@ -49,7 +49,7 @@ async fn run_once_parallel_is_faster_than_serial() {
     }
 
     // Serial (limit=1) with 100ms per-check delay -> ~400ms
-    let cfg_serial = WorkerConfig { tick: Duration::from_secs(1), concurrency_limit: 1, per_check_delay: Some(Duration::from_millis(100)) };
+    let cfg_serial = WorkerConfig { tick: Duration::from_secs(1), concurrency_limit: 1, per_check_delay: Some(Duration::from_millis(100)), http_timeout: Duration::from_secs(5), http_client: None };
     let t0 = Instant::now();
     worker::run_once_for_test(&state, &cfg_serial).await.unwrap();
     let serial_ms = t0.elapsed().as_millis() as u64;
@@ -66,11 +66,11 @@ async fn run_once_parallel_is_faster_than_serial() {
             .await
             .unwrap();
     }
-    let cfg_par = WorkerConfig { tick: Duration::from_secs(1), concurrency_limit: 4, per_check_delay: Some(Duration::from_millis(100)) };
+    let cfg_par = WorkerConfig { tick: Duration::from_secs(1), concurrency_limit: 4, per_check_delay: Some(Duration::from_millis(100)), http_timeout: Duration::from_secs(5), http_client: None };
     let t1 = Instant::now();
     worker::run_once_for_test(&state2, &cfg_par).await.unwrap();
     let par_ms = t1.elapsed().as_millis() as u64;
 
     assert!(serial_ms >= 350, "serial took {}ms", serial_ms);
-    assert!(par_ms <= 250, "parallel took {}ms", par_ms);
+    assert!(par_ms < serial_ms.saturating_sub(100), "parallel {}ms not significantly faster than serial {}ms", par_ms, serial_ms);
 }
