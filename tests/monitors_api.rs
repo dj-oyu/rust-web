@@ -90,6 +90,97 @@ async fn get_monitor_by_id_not_found() {
 }
 
 #[tokio::test]
+async fn json_content_type_on_success_and_error() {
+    let (router, _tx) = test_app().await;
+    // Success list
+    let res = router.clone().oneshot(
+        Request::builder().method("GET").uri("/monitors").body(Body::empty()).unwrap()
+    ).await.unwrap();
+    let ctype = res.headers().get("content-type").unwrap().to_str().unwrap();
+    assert!(ctype.starts_with("application/json"));
+
+    // Error: GET nonexistent id
+    let res = router.clone().oneshot(
+        Request::builder().method("GET").uri("/monitors/999999").body(Body::empty()).unwrap()
+    ).await.unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    let ctype = res.headers().get("content-type").unwrap().to_str().unwrap();
+    assert!(ctype.starts_with("application/json"));
+}
+
+#[tokio::test]
+async fn post_then_get_by_id_matches_fields() {
+    let (router, _tx) = test_app().await;
+    let payload = serde_json::json!({
+        "name": "cmp",
+        "url": "https://example.com/path",
+        "interval_sec": 42
+    });
+    let res = router.clone().oneshot(
+        Request::builder().method("POST").uri("/monitors").header("content-type","application/json").body(Body::from(serde_json::to_vec(&payload).unwrap())).unwrap()
+    ).await.unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let id: i64 = res.headers().get("location").unwrap().to_str().unwrap().rsplit('/').next().unwrap().parse().unwrap();
+
+    let res = router.clone().oneshot(
+        Request::builder().method("GET").uri(format!("/monitors/{id}")).body(Body::empty()).unwrap()
+    ).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = body::to_bytes(res.into_body(), 1024 * 1024).await.unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["id"], id);
+    assert_eq!(v["name"], "cmp");
+    assert_eq!(v["url"], "https://example.com/path");
+    assert_eq!(v["interval_sec"], 42);
+}
+
+#[tokio::test]
+async fn delete_twice_second_is_404() {
+    let (router, _tx) = test_app().await;
+    // create
+    let payload = serde_json::json!({
+        "name": "del2",
+        "url": "https://example.com",
+        "interval_sec": 60
+    });
+    let res = router.clone().oneshot(
+        Request::builder().method("POST").uri("/monitors").header("content-type","application/json").body(Body::from(serde_json::to_vec(&payload).unwrap())).unwrap()
+    ).await.unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let id: i64 = res.headers().get("location").unwrap().to_str().unwrap().rsplit('/').next().unwrap().parse().unwrap();
+
+    // first delete
+    let res = router.clone().oneshot(
+        Request::builder().method("DELETE").uri(format!("/monitors/{id}")).body(Body::empty()).unwrap()
+    ).await.unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+
+    // second delete
+    let res = router.clone().oneshot(
+        Request::builder().method("DELETE").uri(format!("/monitors/{id}")).body(Body::empty()).unwrap()
+    ).await.unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn error_body_has_shape() {
+    let (router, _tx) = test_app().await;
+    let bad = serde_json::json!({
+        "name": "",
+        "url": "ftp://bad",
+        "interval_sec": 1
+    });
+    let res = router.clone().oneshot(
+        Request::builder().method("POST").uri("/monitors").header("content-type","application/json").body(Body::from(serde_json::to_vec(&bad).unwrap())).unwrap()
+    ).await.unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    let body = body::to_bytes(res.into_body(), 1024 * 1024).await.unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert!(v.get("error").is_some());
+    assert!(v.get("message").is_some());
+}
+
+#[tokio::test]
 async fn put_nonexistent_returns_404() {
     let (router, _tx) = test_app().await;
     let payload = serde_json::json!({

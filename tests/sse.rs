@@ -63,3 +63,17 @@ async fn sse_fanout_delivers_to_multiple_subscribers() {
     assert!(t1.contains("data:"));
     assert!(t2.contains("data:"));
 }
+
+#[tokio::test]
+async fn sse_headers_are_correct() {
+    let (router, _tx) = test_app().await;
+    let req = Request::builder()
+        .method("GET")
+        .uri("/events")
+        .body(Body::empty())
+        .unwrap();
+    let res = router.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), axum::http::StatusCode::OK);
+    let ctype = res.headers().get("content-type").unwrap().to_str().unwrap();
+    assert!(ctype.starts_with("text/event-stream"));
+}
