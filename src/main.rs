@@ -33,9 +33,13 @@ async fn main() -> anyhow::Result<()> {
     let app = app(state);
 
     // Bind and serve with graceful shutdown
-    let addr: SocketAddr = "127.0.0.1:3000".parse().unwrap();
+    let addr: SocketAddr = std::env::var("RUST_WEB_ADDR")
+        .unwrap_or_else(|_| "127.0.0.1:3000".to_string())
+        .parse()
+        .expect("invalid RUST_WEB_ADDR, expected HOST:PORT");
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    info!(%addr, "server listening");
+    let actual_addr = listener.local_addr()?;
+    info!(addr = %actual_addr, "server listening");
 
     axum::serve(listener, app)
         .with_graceful_shutdown(async move {
